@@ -789,6 +789,13 @@ end
     throw("invalid argument")
 end
 call_staged_func(args...) = staged_func(args...)
+const flaky_staged_count = Ref(0)
+@generated function flaky_staged_func(a)
+    flaky_staged_count[] += 1
+    flaky_staged_count[] == 1 && throw("fails on the first expansion only")
+    return :(a)
+end
+call_flaky_staged_func(a) = flaky_staged_func(a)
 @testset "staged programming" begin
     let # successful code generation, valid code
         result = report_call(staged_func, (Int,))
@@ -814,6 +821,12 @@ call_staged_func(args...) = staged_func(args...)
         @test length(get_reports_with_test(result)) == 1
         r = first(get_reports_with_test(result))
         @test isa(r, GeneratorErrorReport) && r.err == "invalid argument"
+    end
+
+    let # generator that fails on its first expansion only (the re-run must not
+        # write through an uninitialised `cache` pointer in `jl_code_for_staged`)
+        result = report_call(call_flaky_staged_func, (Int,))
+        @test isempty(get_reports_with_test(result))
     end
 end
 
