@@ -142,5 +142,43 @@ end
     @test report.vst[1].line == 4
 end
 
+@testset "byte-precise location" begin
+    mod = Module()
+    Base.include_string(mod, """
+        f(x) = sin(x) + undefined_global(x)
+        g(x) = @inbounds undefined_global(x)
+        h(b) = b ? undefined_global(1) : undefined_global(2)
+        """, "byte-precise-location.jl")
+
+    let result = report_call(mod.f, (Int,))
+        frame = only(only(get_reports_with_test(result)).vst)
+        @test frame.line == 1
+        if BYTE_PRECISE_LOCATIONS
+            @test frame.span.column == 17
+            @test JET.byte_range(frame.span) == 17:32
+        else
+            @test frame.span === nothing
+        end
+    end
+
+    # the expansion of a macro that takes `Expr`s records only the lines of the code
+    let result = report_call(mod.g, (Int,))
+        frame = only(only(get_reports_with_test(result)).vst)
+        @test frame.line == 2
+        @test frame.span === nothing
+    end
+
+    # the reports at different code on the same line are not merged
+    let result = report_call(mod.h, (Bool,))
+        reports = get_reports_with_test(result)
+        if BYTE_PRECISE_LOCATIONS
+            @test length(reports) == 2
+            @test Set(JET.byte_range(only(report.vst).span) for report in reports) == Set((85:100, 107:122))
+        else
+            @test length(reports) == 1
+        end
+    end
+end
+
 # TODO set up a dedicated module context for this testset
 # end # module test_inferenceerrorreport

@@ -745,6 +745,7 @@ mutable struct InterpretationState
     const res::VirtualProcessResult
     const pkg_mod_depth::Int
     const files_stack::Vector{String}
+    const syntax_trees::IdDict{JS.SourceFile,Any}
     concretization_deadline::UInt64 # in `time_ns()`, for the current top-level statement
     callee_error::Union{Nothing,CalleeError} # currently unwinding
     # The interpreted stacks of the errors caught in each frame, parallel to the frame's
@@ -773,6 +774,7 @@ function InterpretationState(
     config::ToplevelConfig = state.config
     res::VirtualProcessResult = state.res
     files_stack::Vector{String} = state.files_stack
+    syntax_trees::IdDict{JS.SourceFile,Any} = state.syntax_trees
     concretization_deadline = typemax(UInt64)
     return InterpretationState(
         filename,
@@ -784,6 +786,7 @@ function InterpretationState(
         res,
         pkg_mod_depth,
         files_stack,
+        syntax_trees,
         concretization_deadline,
         #=callee_error=#nothing,
         #=caught_callee_errors=#IdDict{Frame,Vector{CalleeError}}(),
@@ -973,6 +976,7 @@ function virtual_process(interp::ConcreteInterpreter,
     state = InterpretationState(
         filename, #=curline=#0, world, #=dependencies=#Set{Symbol}(), context, config,
         res, #=pkg_mod_depth=#0, #=files_stack=#String[],
+        #=syntax_trees=#IdDict{JS.SourceFile,Any}(),
         #=concretization_deadline=#typemax(UInt64), #=callee_error=#nothing,
         #=caught_callee_errors=#IdDict{Frame,Vector{CalleeError}}(), #=native_calls=#false,
         #=failfast=#config.testset_failfast,
@@ -1441,17 +1445,26 @@ function split_moduledoc_code(modparts::JuliaInterpreter.ModuleExprParts)
     return prologue, docex
 end
 
-function general_err_handler(@nospecialize(err), st, state::InterpretationState)
+function general_err_handler(
+        @nospecialize(err), st::Vector{Base.StackTraces.StackFrame},
+        state::InterpretationState
+    )
     report = ActualErrorWrapped(err, st, state.filename, state.curline)
     abort_toplevel_analysis!(state, report)
 end
 
-function macro_expansion_err_handler(@nospecialize(err), st, state::InterpretationState)
+function macro_expansion_err_handler(
+        @nospecialize(err), st::Vector{Base.StackTraces.StackFrame},
+        state::InterpretationState
+    )
     report = MacroExpansionErrorReport(err, st, state.filename, state.curline)
     abort_toplevel_analysis!(state, report)
 end
 
-function lowering_err_handler(@nospecialize(err), st, state::InterpretationState)
+function lowering_err_handler(
+        @nospecialize(err), st::Vector{Base.StackTraces.StackFrame},
+        state::InterpretationState
+    )
     report = LoweringErrorReport(err, state.filename, state.curline, st)
     abort_toplevel_analysis!(state, report)
 end
@@ -1536,10 +1549,11 @@ function macroexpand_with_err_handling(state::InterpretationState, x::Expr)
     end
 end
 
-function macroexpand_doc_with_err_handling(state::InterpretationState, x::Expr)
-    # `scrub_offset = 3`: `macroexpand_doc` -> `macroexpand` -> kwfunc (`macroexpand`)
+function macroexpand_doc_with_err_handling(state::InterpretationState, x::Expr,
+                                           expand::Function = macroexpand_doc)
+    # `scrub_offset = 3`: `expand` -> `macroexpand` -> kwfunc (`macroexpand`)
     with_err_handling(macro_expansion_err_handler, state; scrub_offset=3) do
-        Base.invoke_in_world(state.world, macroexpand_doc, state.context, x)
+        Base.invoke_in_world(state.world, expand, state.context, x)
     end
 end
 
@@ -1569,11 +1583,14 @@ end
 # `Base.Docs.docerror` defers the error for an undocumentable expression to the call site
 is_docerror(@nospecialize x) = isexpr(x, :call) && !isempty(x.args) && x.args[1] === error
 
+const DOCUMENTED_DEFINITION_HEADS =
+    (:(=), :const, :global, :function, :macro, :struct, :abstract, :primitive)
+
 function macroexpand_doc(mod::Module, x::Expr)
     # Reuse the expanded target so that user macros run only once, including when
     # falling back to ordinary `@doc` expansion for macro-generated blocks.
     target = macroexpand(mod, x.args[4]; recursive=true)
-    split = isexpr(target, (:(=), :const, :global, :function, :macro, :struct, :abstract, :primitive))
+    split = isexpr(target, DOCUMENTED_DEFINITION_HEADS)
     doccall = Expr(:macrocall, x.args[1], x.args[2], x.args[3], split ? copy(target) : target)
     if split
         # Base's `define=false` mode registers documentation without redefining the
@@ -1589,22 +1606,167 @@ function macroexpand_doc(mod::Module, x::Expr)
     return expanded
 end
 
-function lower_with_err_handling(interp::ConcreteInterpreter, ::JS.SyntaxNode, xblk::Expr)
-    # `scrub_offset = 1`: `lower`
+# The node of the definition that the docstring `x` of `node` documents, if the definition
+# can be lowered from `Base.Syntax` separately from the documentation, like `macroexpand_doc`
+# splits them
+function documented_definition_node(state::InterpretationState, node::JS.SyntaxNode, x::Expr)
+    target = x.args[4]
+    isexpr(target, DOCUMENTED_DEFINITION_HEADS) || return nothing
+    defnode = node[end]
+    find_base_syntax(state, defnode) === nothing && return nothing
+    # `@doc` expands the macro calls in what it registers as `Expr`s, and lowering the
+    # definition would expand them again, which is harmless only for the macros that just
+    # annotate arguments, like `@nospecialize`
+    contains_macrocall(state, registration_target(target)) && return nothing
+    Expr(defnode) == target || return nothing
+    return defnode
+end
+
+function contains_macrocall(state::InterpretationState, @nospecialize x)
+    x isa Expr || return false
+    if x.head === :macrocall
+        isempty(x.args) && return true
+        mac = Base.invoke_in_world(state.world, resolve_global, state.context, x.args[1])
+        mac === Base.var"@nospecialize" || mac === Base.var"@specialize" || return true
+    end
+    return any(@nospecialize(a) -> contains_macrocall(state, a), x.args)
+end
+
+# `Base.Docs.docm` registers the documentation of a function, macro or binding from its
+# signature or name, so the body or value of `target` can be left out
+function registration_target(target::Expr)
+    if isexpr(target, (:function, :macro, :(=)), 2)
+        return Expr(target.head, target.args[1], nothing)
+    elseif isexpr(target, (:const, :global), 1) && isexpr(target.args[1], :(=), 2)
+        return Expr(target.head, registration_target(target.args[1]))
+    end
+    return target
+end
+
+# The code registering the documentation of the definition that `documented_definition_node`
+# finds
+function macroexpand_doc_registration(mod::Module, x::Expr)
+    reg = copy(registration_target(x.args[4]))
+    doccall = Expr(:macrocall, x.args[1], x.args[2], x.args[3], reg, false)
+    expanded = macroexpand(mod, doccall; recursive=true)
+    @assert isexpr(expanded, :block)
+    return expanded
+end
+
+"""
+    lower_with_err_handling(
+            interp::ConcreteInterpreter, node::JS.SyntaxNode, xblk::Expr, st::Union{Nothing,Base.Syntax}
+        ) -> lowered
+
+Lower the top-level statement of `node`. `st` is the `Base.Syntax` of `node` found by
+[`find_base_syntax`](@ref) if `xblk` is the unmodified code of `node`, and `nothing` otherwise.
+JuliaLowering lowers `st` with its macro calls into code whose debug information records the
+byte ranges of the code, whereas the code lowered from `xblk` records only its lines.
+"""
+function lower_with_err_handling(
+        interp::ConcreteInterpreter, ::JS.SyntaxNode, xblk::Expr, st
+    )
     state = InterpretationState(interp)
+
+    if st !== nothing
+        # `scrub_offset = 1`: `lower_syntax`
+        lwr = with_err_handling(syntax_lowering_err_handler, state; scrub_offset=1) do
+            Base.invoke_in_world(state.world, lower_syntax, state.context, st, state.world)
+        end
+        if lwr isa Expr
+            check_lowering_error(state, lwr)
+            return lwr
+        end
+    end
 
     xexpanded = macroexpand_with_err_handling(state, xblk)
 
-    with_err_handling(lowering_err_handler, state; scrub_offset=1) do
-        lwr = Base.invoke_in_world(state.world, lower, state.context, xexpanded)
-        if isexpr(lwr, :error)
-            msg = first(lwr.args)
-            # The messages of JuliaLowering start with the `syntax: ` that the report prints as `Syntax error: `.
-            msg isa String && (msg = String(chopprefix(msg, "syntax: ")))
-            abort_toplevel_analysis!(state, LoweringErrorReport(msg, state.filename, state.curline))
-        end
-        return lwr
+    # `scrub_offset = 1`: `lower`
+    lwr = with_err_handling(lowering_err_handler, state; scrub_offset=1) do
+        Base.invoke_in_world(state.world, lower, state.context, xexpanded)
     end
+    check_lowering_error(state, lwr)
+    return lwr
+end
+
+function check_lowering_error(state::InterpretationState, @nospecialize lwr)
+    if isexpr(lwr, :error)
+        msg = first(lwr.args)
+        # The messages of JuliaLowering start with the `syntax: ` that the report prints as `Syntax error: `.
+        msg isa String && (msg = String(chopprefix(msg, "syntax: ")))
+        abort_toplevel_analysis!(state, LoweringErrorReport(msg, state.filename, state.curline))
+    end
+end
+
+@static if isdefinedglobal(Base, :JuliaLowering) && isdefinedglobal(Base, :Syntax)
+
+@doc """
+    find_base_syntax(state::InterpretationState, node::JS.SyntaxNode) -> Union{Nothing,Base.Syntax}
+
+Return the `Base.Syntax` of the code of `node` if JuliaLowering lowers the code, parsing the
+file of `node` into `Base.Syntax` on the first call for it.
+"""
+function find_base_syntax(state::InterpretationState, node::JS.SyntaxNode)
+    Core._lower === Base.JuliaLowering.core_lowering_hook || return nothing
+    sourcefile = JS.sourcefile(node)
+    sourcefile.byte_offset == 0 || return nothing
+    root = get!(state.syntax_trees, sourcefile) do
+        Meta.parseall(String(sourcefile.code);
+            filename = something(sourcefile.filename, state.filename),
+            lineno = sourcefile.first_line, mod = state.context, type = Base.Syntax)
+    end
+    # e.g. the parser of JuliaSyntax.jl enabled by `JuliaSyntax.enable_in_core!` returns `Expr`
+    root isa Base.Syntax || return nothing
+    return find_base_syntax(root, JS.first_byte(node), JS.last_byte(node))
+end
+
+# The outermost statement within `st` that spans the bytes from `first_byte` to `last_byte`.
+# A node synthesized by the parser, e.g. the `Core.@doc` of a docstring, spans its parent.
+function find_base_syntax(st::Base.Syntax, first_byte::Int, last_byte::Int)
+    spans(st) = (sr = Base.sourceref(st); sr isa Base.SourceRef &&
+                 sr.first_byte == first_byte && sr.last_byte == last_byte)
+    while true
+        head = Base.head(st)
+        if head !== :toplevel && spans(st)
+            return head in (:error, :incomplete) ? nothing : st
+        end
+        Base.is_leaf(st) && return nothing
+        parent, st = st, nothing
+        for child in Base.children(parent)
+            sr = Base.sourceref(child)
+            if sr isa Base.SourceRef && sr.first_byte ≤ first_byte && last_byte ≤ sr.last_byte &&
+               (!Base.is_leaf(child) || spans(child))
+                st = child
+                break
+            end
+        end
+        st === nothing && return nothing
+    end
+end
+
+# Unlike `Meta.lower`, which expands macros in the latest world, expand them in `world`
+lower_syntax(mod::Module, st::Base.Syntax, world::UInt) =
+    Core._lower(mod, st, world, false, LineNumberNode(0, :none))[1]
+
+# JuliaLowering expands the macro calls in `Base.Syntax` while lowering it, and throws
+# `LoadError` for an error raised by the expansion
+function syntax_lowering_err_handler(
+        @nospecialize(err), st::Vector{Base.StackTraces.StackFrame},
+        state::InterpretationState
+    )
+    err isa LoadError || return lowering_err_handler(err, st, state)
+    idx = findfirst(frame -> parentmodule(frame) === Base.JuliaLowering, st)
+    idx === nothing || (st = st[1:idx-1])
+    # no macro has run if e.g. the macro is not defined
+    all(frame -> parentmodule(frame) === Base, st) && (st = empty(st))
+    return macro_expansion_err_handler(err.error, st, state)
+end
+
+else
+find_base_syntax(::InterpretationState, ::JS.SyntaxNode) = nothing
+lower_syntax(mod::Module, @nospecialize(st), ::UInt) = lower(mod, st)
+syntax_lowering_err_handler(@nospecialize(err), st, state::InterpretationState) =
+    lowering_err_handler(err, st, state)
 end
 
 function _virtual_process!(interp::ConcreteInterpreter,
@@ -1643,6 +1805,7 @@ function _virtual_process!(interp::ConcreteInterpreter,
         return process_toplevel!(interp, toplevelnode, force_concretize, overrideex)
     finally
         pop!(state.files_stack)
+        toplevelkind === K"toplevel" && delete!(state.syntax_trees, sourcefile)
     end
 end
 
@@ -1706,6 +1869,7 @@ function process_toplevel!(interp::ConcreteInterpreter, toplevelnode::JS.SyntaxN
             continue
         end
 
+        original = x
         x = desugar_main_macrocall(x)
         x = replace_test_macrocalls(x, state.context, state.failfast, state.failfast_modes)
 
@@ -1718,6 +1882,15 @@ function process_toplevel!(interp::ConcreteInterpreter, toplevelnode::JS.SyntaxN
             isexpr(x, :var"hygienic-scope"))
 
             isdoc = is_doc_macrocall(state, x)
+            if isdoc && isexpr(x, :macrocall, 4) && !isexpanded
+                defnode = documented_definition_node(state, node, x)
+                if defnode !== nothing
+                    registration = macroexpand_doc_with_err_handling(state, x, macroexpand_doc_registration)
+                    push_vnode_stack!(vnodes, node, registration, force_concretize)
+                    push!(vnodes, VNode(defnode, force_concretize))
+                    continue
+                end
+            end
             newx = if isdoc && isexpr(x, :macrocall, 4)
                 macroexpand_doc_with_err_handling(state, x)
             else
@@ -1829,7 +2002,11 @@ function process_toplevel!(interp::ConcreteInterpreter, toplevelnode::JS.SyntaxN
 
         current_toplevel_assignment = toplevel_assignment(x, state.filename, state.curline)
         blk = Expr(:block, lnn, x) # attach current line number info
-        lwr = lower_with_err_handling(interp, node, blk)
+        st = isexpanded ? nothing : find_base_syntax(state, node)
+        if st !== nothing && x != original
+            st = nothing
+        end
+        lwr = lower_with_err_handling(interp, node, blk, st)
 
         isexpr(lwr, :thunk) || continue # literal
 

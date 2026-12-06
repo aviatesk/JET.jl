@@ -19,6 +19,9 @@ end
 
 const FIXTURES_DIR = normpath(pkgdir(JET), "test", "fixtures")
 
+const BYTE_PRECISE_LOCATIONS = isdefined(JET.CC, :source_location) &&
+    isdefinedglobal(Base, :JuliaLowering) && Core._lower === Base.JuliaLowering.core_lowering_hook
+
 # Some tests intentionally redefine methods, for which the runtime prints
 # "WARNING: Method definition ... overwritten ..." directly to stderr when
 # `--warn-overwrite=yes` (enabled by `Pkg.test`). Since the warning bypasses the logging
