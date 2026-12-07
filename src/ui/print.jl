@@ -439,7 +439,8 @@ function print_reports(io::IO,
 end
 
 # Frames are printed once per source location, regardless of the statements they point to.
-location_hash(frame::VirtualFrame) = hash(frame.linfo, hash(frame.line, hash(frame.file)))
+location_hash(frame::VirtualFrame) =
+    hash(frame.linfo, hash(frame.span, hash(frame.line, hash(frame.file))))
 
 # The depth of the first frame that `print_stack` prints for `report`.
 function first_printed_depth(report::InferenceErrorReport, wrote_linfos::Set{UInt64})
@@ -510,6 +511,8 @@ function print_frame_loc(io, frame, config, color)
         path = format_path(String(frame.file), config.sourceinfo)
         line = fixed_line_number(frame)
         printstyled(io, ' ', path, ':', line; color)
+        span = frame.span
+        span === nothing || printstyled(io, ':', span.column; color)
     end
 end
 

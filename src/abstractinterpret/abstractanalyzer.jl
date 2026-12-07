@@ -452,11 +452,11 @@ key when they have:
 
 1. The same concrete report type
 2. Equal expression [`Signature`](@ref)s
-3. The same file and line in their final [`VirtualFrame`](@ref)s
+3. The same file, line, and byte range in their final [`VirtualFrame`](@ref)s
 
 `Signature` equality compares only the `_sig` elements, using `===`, and ignores
-`tt`. The stack-trace component uses only the final frame's file and line; it
-omits that frame's `MethodInstance` and all preceding frames.
+`tt`. The stack-trace component uses only the final frame's file, line, and byte
+range; it omits that frame's `MethodInstance` and all preceding frames.
 """
 aggregation_policy(::AbstractAnalyzer) = default_aggregation_policy
 const default_aggregation_policy = function (report::InferenceErrorReport)
@@ -470,8 +470,9 @@ end
 @withmixedhash struct VirtualFrameNoLinfo
     file::Symbol
     line::Int
+    span::Union{Nothing,SourceSpan}
     # linfo::MethodInstance # ignore the identity of `MethodInstance`
-    VirtualFrameNoLinfo(vf::VirtualFrame) = new(vf.file, vf.line)
+    VirtualFrameNoLinfo(vf::VirtualFrame) = new(vf.file, vf.line, vf.span)
 end
 @withmixedhash struct DefaultReportIdentity
     T::DataType

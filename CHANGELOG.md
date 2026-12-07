@@ -70,6 +70,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added the byte column and byte range of the reported code to `VirtualFrame`, as its
+  `span` field of the new `SourceSpan` type, on Julia 1.14 and later, where
+  JuliaLowering records them for code lowered from source text. Reports print the column
+  after the line, e.g. `@ Main /path/to/file.jl:2:17`. These are mostly unavailable for
+  code within macro calls, such as `@inbounds`, for documented definitions with macro
+  calls in their signatures other than `@nospecialize` and `@specialize`, and for
+  documented structs with macro calls, whose locations record only lines. Reports at
+  different code on the same line are no longer merged.
+
 ### Fixed
 
 - Fixed the messages of syntax error reports repeating `syntax: ` on Julia 1.15,

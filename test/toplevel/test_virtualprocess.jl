@@ -1815,6 +1815,19 @@ end
         end
         @test res.res.toplevel_error_report isa MacroExpansionErrorReport
     end
+    # no macro runs for these errors
+    let res = report_text("f() = @assert()")
+        report = res.res.toplevel_error_report
+        @test report isa MacroExpansionErrorReport
+        @test report.err isa MethodError
+        @test isempty(report.st)
+    end
+    let res = report_text("f() = @undefined_macro")
+        report = res.res.toplevel_error_report
+        @test report isa MacroExpansionErrorReport
+        @test report.err isa UndefVarError
+        @test isempty(report.st)
+    end
 end
 
 @testset ":hygienic-scope handling" begin
@@ -1831,6 +1844,100 @@ end
     let res = report_text("macro badmacro(x) \$(x) end")
         @test res.res.toplevel_error_report isa LoweringErrorReport
     end
+end
+
+@testset "byte-precise locations" begin
+    res = report_text("""
+        f(x) = sin(x) + undefined_global(x)
+        "documented"
+        g(x) = undefined_global(x)
+        f(1); g(1)
+        """, "byte-precise-locations.jl")
+    reports = filter(get_reports_with_test(res)) do report
+        last(report.vst).file === Symbol("byte-precise-locations.jl")
+    end
+    @test length(reports) == 2
+    f_report, g_report = sort(reports; by = report -> last(report.vst).line)
+    f_toplevel_frame, f_frame = f_report.vst
+    g_toplevel_frame, g_frame = g_report.vst
+    @test f_toplevel_frame.line == g_toplevel_frame.line == 4
+    @test f_frame.line == 1
+    @test g_frame.line == 3
+    if BYTE_PRECISE_LOCATIONS
+        @test f_toplevel_frame.span.column == 1
+        @test JET.byte_range(f_toplevel_frame.span) == 77:80
+        @test f_frame.span.column == 17
+        @test JET.byte_range(f_frame.span) == 17:32
+        @test g_toplevel_frame.span.column == 7
+        @test JET.byte_range(g_toplevel_frame.span) == 83:86
+        @test g_frame.span.column == 8
+        @test JET.byte_range(g_frame.span) == 57:72
+        s = sprint(print_reports, InferenceErrorReport[f_report])
+        @test occursin("byte-precise-locations.jl:4:1", s)
+        @test occursin("byte-precise-locations.jl:1:17", s)
+    else
+        for frame in (f_toplevel_frame, f_frame, g_toplevel_frame, g_frame)
+            @test frame.span === nothing
+        end
+    end
+
+    # the macro calls within a documented definition are expanded once
+    context = gen_virtual_module()
+    res = report_text("""
+        const counter = Ref(0)
+        macro tick()
+            counter[] += 1
+            return nothing
+        end
+        "documented"
+        h() = @tick
+        """; context, virtualize=false, concretization_patterns=[:(const counter = x_)])
+    @test isnothing(res.res.toplevel_error_report)
+    @test (@invokelatest context.counter)[] == 1
+
+    # a macro call in the body of a documented definition, or `@nospecialize` and
+    # `@specialize` in its signature, unlike another macro call in its signature
+    res = report_text("""
+        macro id(x) esc(x) end
+        "documented"
+        k(x) = (@assert x > 0; undefined_global(x))
+        "documented"
+        l(@nospecialize(x)) = undefined_global(x)
+        "documented"
+        const m = x -> (@assert x > 0; undefined_global(x))
+        "documented"
+        n(@specialize(x)) = undefined_global(x)
+        "documented"
+        o(@id(x)) = undefined_global(x)
+        k(1); l(1); m(1); n(1); o(1)
+        """, "byte-precise-documented.jl")
+    reports = filter(get_reports_with_test(res)) do report
+        report isa UndefVarErrorReport &&
+            last(report.vst).file === Symbol("byte-precise-documented.jl")
+    end
+    @test length(reports) == 5
+    k_frame, l_frame, m_frame, n_frame, o_frame =
+        sort!([last(report.vst) for report in reports]; by = frame -> frame.line)
+    @test k_frame.line == 3
+    @test l_frame.line == 5
+    @test m_frame.line == 7
+    @test n_frame.line == 9
+    @test o_frame.line == 11
+    if BYTE_PRECISE_LOCATIONS
+        @test k_frame.span.column == 24
+        @test JET.byte_range(k_frame.span) == 60:75
+        @test l_frame.span.column == 23
+        @test JET.byte_range(l_frame.span) == 116:131
+        @test m_frame.span.column == 32
+        @test JET.byte_range(m_frame.span) == 180:195
+        @test n_frame.span.column == 21
+        @test JET.byte_range(n_frame.span) == 234:249
+    else
+        for frame in (k_frame, l_frame, m_frame, n_frame)
+            @test frame.span === nothing
+        end
+    end
+    @test o_frame.span === nothing
 end
 
 @testset "error handling within ConcreteInterpreter" begin
@@ -1903,6 +2010,21 @@ end
                     @test sf.file === Symbol(filename) && sf.line == 1
                     @test sf.func === badmacro_func
                 end
+            end
+            mktemp() do filename, io
+                res = report_text(raw"""
+                    macro badmacro(s) throw(s) end
+                    "doc"
+                    f() = @badmacro "hi"
+                    """, filename)
+                er = res.res.toplevel_error_report
+                @test er isa MacroExpansionErrorReport
+                @test er.err == "hi"
+                @test er.file == filename && er.line == (BYTE_PRECISE_LOCATIONS ? 3 : 2)
+                @test length(er.st) == 1
+                sf = only(er.st)
+                @test sf.file === Symbol(filename) && sf.line == 1
+                @test sf.func === badmacro_func
             end
         end
 

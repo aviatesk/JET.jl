@@ -60,6 +60,8 @@ JET.reportkey
 
 ```@docs
 JET.VirtualFrame
+JET.SourceSpan
+JET.byte_range
 JET.VirtualStackTrace
 JET.Signature
 JET.InferenceErrorReport
