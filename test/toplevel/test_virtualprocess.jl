@@ -2075,6 +2075,22 @@ end
             @test all(sf -> sf.file === Symbol(filename), er.st)
         end
 
+        # the location of a call in the interpreter can be attributed to Base code inlined
+        # into it, which must not count as user code
+        let StackFrame = Base.StackTraces.StackFrame
+            jifile = Symbol(joinpath(dirname(pathof(JET.JuliaInterpreter)), "builtins.jl"))
+            basefile = Symbol("essentials.jl")
+            user = StackFrame(:foo, Symbol("/tmp/user.jl"), 1, nothing, false, false, 0)
+            user_inlined = StackFrame(:getindex, basefile, 1107, nothing, false, true, 0)
+            base_inlined = StackFrame(:checkbounds, basefile, 387, nothing, false, true, 0)
+            ji_inlined = StackFrame(:getargs, jifile, 7, nothing, false, true, 0)
+            ji = StackFrame(:maybe_evaluate_builtin, jifile, 41, nothing, false, false, 0)
+            @test isempty(JET.native_user_frames([base_inlined, ji_inlined, ji, user]))
+            @test isempty(JET.native_user_frames([base_inlined, ji, user]))
+            @test JET.native_user_frames([user_inlined, user, base_inlined, ji]) == [user_inlined, user]
+            @test isempty(JET.native_user_frames([user]))
+        end
+
         @testset "captured exception stack lifecycle" begin
             mktemp() do filename, io
                 res = report_text("""

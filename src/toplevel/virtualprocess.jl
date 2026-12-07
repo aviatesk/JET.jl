@@ -3281,10 +3281,19 @@ end
 # The frames of natively executed user code in `bt`: those before the first frame of the
 # interpreter. Errors raised directly by builtins keep none, since they are hopefully
 # self-explanatory, and so does a backtrace whose interpreter frames cannot be identified.
-function native_user_stacktrace(bt::Vector{Union{Ptr{Nothing},Base.InterpreterIP}})
-    st = stacktrace(bt)
-    i = @something(findfirst(is_interpreter_frame, st), 1) - 1
-    return st[1:i]
+native_user_stacktrace(bt::Vector{Union{Ptr{Nothing},Base.InterpreterIP}}) =
+    native_user_frames(stacktrace(bt))
+
+# Inlined frames precede the frame they are inlined into and are cut along with it: the
+# location of a call in the interpreter may be attributed to Base code inlined into it
+# (as seen with code compiled at run time on Julia 1.15).
+function native_user_frames(st::Vector{Base.StackTraces.StackFrame})
+    i = findfirst(is_interpreter_frame, st)
+    i === nothing && return st[1:0]
+    while i > 1 && st[i-1].inlined
+        i -= 1
+    end
+    return st[1:i-1]
 end
 
 # Errors in interpreted callees follow JuliaInterpreter's own handling, so `try`/`catch` in
