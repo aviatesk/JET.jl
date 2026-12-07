@@ -308,7 +308,7 @@ byte_range(span::SourceSpan) = Int(span.first_byte):Int(span.last_byte)
 Return the location of the statement at `state` like [`get_lin`](@ref), along with the
 [`SourceSpan`](@ref) of the code at that location, or `nothing` when the debug information
 only records lines, e.g. for code lowered from `Expr` or within an expansion of a macro that
-takes `Expr`s.
+takes `Expr`s, or when the location is a macro call over multiple lines.
 """
 get_lin_span((sv, pc)::StateAtPC) = _get_lin_span(sv, pc)
 _get_lin_span(sv::InferenceState, pc::Int) = _get_lin_span(sv.linfo, sv.src, pc)
@@ -345,6 +345,11 @@ function get_source_span(debuginfo, pc::Int, lins::Vector{LineInfoNode}, idx::In
     n, loc = count_source_locations(debuginfo, pc, idx)
     n == length(lins) || return nothing
     (loc.col > 0 && loc.line == lins[idx].line) || return nothing
+    # The location of the call to a macro whose expansion comes from another file covers
+    # the whole call, e.g. a whole `@sync for ... end` block for the code of its first line
+    if loc.line_end > loc.line && idx < length(lins) && lins[idx+1].method === Symbol("macro expansion")
+        return nothing
+    end
     return SourceSpan(loc.col, loc.byte, loc.byte_end)
 end
 else

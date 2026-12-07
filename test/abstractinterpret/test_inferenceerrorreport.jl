@@ -148,6 +148,15 @@ end
         f(x) = sin(x) + undefined_global(x)
         g(x) = @inbounds undefined_global(x)
         h(b) = b ? undefined_global(1) : undefined_global(2)
+        k(x) = @time undefined_global(x)
+        function l(x)
+            @time undefined_global(x,
+                                   1)
+        end
+        function m(x)
+            sin(x,
+                "julia")
+        end
         """, "byte-precise-location.jl")
 
     let result = report_call(mod.f, (Int,))
@@ -176,6 +185,34 @@ end
             @test Set(JET.byte_range(only(report.vst).span) for report in reports) == Set((85:100, 107:122))
         else
             @test length(reports) == 1
+        end
+    end
+
+    # the location of the call to a macro defined in another file covers the whole call,
+    # which is kept only when the call is on a single line
+    let result = report_call(mod.k, (Int,))
+        frame = only(only(get_reports_with_test(result)).vst)
+        @test frame.line == 4
+        if BYTE_PRECISE_LOCATIONS
+            @test JET.byte_range(frame.span) == 134:158
+        else
+            @test frame.span === nothing
+        end
+    end
+    let result = report_call(mod.l, (Int,))
+        frame = only(only(get_reports_with_test(result)).vst)
+        @test frame.line == 6
+        @test frame.span === nothing
+    end
+
+    # unlike the location of other code over multiple lines
+    let result = report_call(mod.m, (Int,))
+        frame = only(only(get_reports_with_test(result)).vst)
+        @test frame.line == 10
+        if BYTE_PRECISE_LOCATIONS
+            @test JET.byte_range(frame.span) == 256:278
+        else
+            @test frame.span === nothing
         end
     end
 end

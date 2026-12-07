@@ -71,6 +71,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `VirtualFrame.span` is now `nothing` for code located at a call to a macro
+  defined in another file when the call spans multiple lines, e.g. the code on
+  the first line of `@sync for x in xs ... end`, whose span covered the whole
+  call. Reports print only the line for such code, as for code within other
+  macro calls.
+
 ## [0.13.6]
 
 ### Added
