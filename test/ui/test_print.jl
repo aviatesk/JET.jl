@@ -486,6 +486,27 @@ test_print_callf(f, a) = f(a)
         @test occursin("test_print_callf", s)
         @test !occursin(r"(Main|Base)\.test_print_callf", s)
     end
+
+    # names that a module takes from the modules exporting them should not be qualified
+    let result = report_call((Bool,Char,String)) do b, c, s
+            b ? c * 2 : sin(s)
+        end
+        s = result_string(result)
+        @test occursin("(c::Char * 2)", s)
+        @test occursin(": sin(s::String)", s)
+    end
+
+    # infix operators should not be qualified, even when defined in a virtualized module
+    let result = report_text("""
+            ⊕(a::Int, b::Int) = a + b
+            f(c::Char) = c * 2
+            g(c::Char) = c ⊕ c
+            f('a'); g('a')
+            """)
+        s = @invokelatest result_string(result)
+        @test occursin("(c::Char * 2)", s)
+        @test occursin("(c::Char ⊕ c::Char)", s)
+    end
 end
 
 struct StackTraceTypeLimited{g}
