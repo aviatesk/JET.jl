@@ -79,6 +79,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call. Reports print only the line for such code, as for code within other
   macro calls.
 
+### Fixed
+
+- Fixed JET crashing with a segmentation fault, or reporting a spurious
+  `ReadOnlyMemoryError`, when the generator of a `@generated` function throws
+  only on some of its runs (aviatesk/JET.jl#927):
+
 ## [0.13.6]
 
 ### Added
