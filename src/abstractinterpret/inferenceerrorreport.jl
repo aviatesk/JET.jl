@@ -188,9 +188,7 @@ function handle_sig_binop!(sig::Vector{Any}, s::StateAtPC, f::GlobalRef, args::V
     @annotate_if_active sig begin
         handle_sig!(sig, s, args[1])
         t1 = typeof_arg(s, args[1])
-        push!(sig, ' ')
-        handle_sig!(sig, s, f)
-        push!(sig, ' ')
+        push!(sig, ' ', String(f.name), ' ')
         handle_sig!(sig, s, args[2])
         t2 = typeof_arg(s, args[2])
     end

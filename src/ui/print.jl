@@ -596,11 +596,17 @@ function _print_signature(io, @nospecialize(x); kwargs...)
         printstyled(io, "[quote]"; kwargs...)
     elseif isa(x, MethodInstance)
         printstyled(io, sprint(show_mi, x); kwargs...)
-    elseif isa(x, GlobalRef) && (x.mod === Main || Base.isexported(x.mod, x.name))
+    elseif isa(x, GlobalRef) && (x.mod === Main || isexported_binding(x))
         printstyled(io, x.name; kwargs...)
     else
         printstyled(io, x; kwargs...)
     end
+end
+
+function isexported_binding(x::GlobalRef)
+    Base.isexported(x.mod, x.name) && return true
+    owner = Base.binding_module(x.mod, x.name)
+    return owner !== x.mod && Base.isexported(owner, x.name)
 end
 
 # for printing Julia-representations

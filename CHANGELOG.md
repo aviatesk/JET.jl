@@ -74,6 +74,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed the messages of syntax error reports repeating `syntax: ` on Julia 1.15,
   e.g. `Syntax error: syntax: function argument name not unique`.
+- Fixed reports qualifying infix operators and the names that a module takes by `using`,
+  such as those of `Base`, with the module: `report_file` printed `(c::Char :* 2)`, and
+  code in a module `M` printed `(c::Char Main.M.:* 2)` and `Main.M.sin(s::String)`. They
+  are now printed as `(c::Char * 2)` and `sin(s::String)`.
 
 ## [0.13.5]
 
