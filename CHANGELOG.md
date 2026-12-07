@@ -6,7 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 <!-- links start -->
-[Unreleased]: https://github.com/aviatesk/JET.jl/compare/v0.13.5...HEAD
+[Unreleased]: https://github.com/aviatesk/JET.jl/compare/v0.13.6...HEAD
+[0.13.6]: https://github.com/aviatesk/JET.jl/compare/v0.13.5...v0.13.6
 [0.13.5]: https://github.com/aviatesk/JET.jl/compare/v0.13.4...v0.13.5
 [0.13.4]: https://github.com/aviatesk/JET.jl/compare/v0.13.3...v0.13.4
 [0.13.3]: https://github.com/aviatesk/JET.jl/compare/v0.13.2...v0.13.3
@@ -69,6 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- links end -->
 
 ## [Unreleased]
+
+## [0.13.6]
 
 ### Added
 
