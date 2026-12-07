@@ -703,7 +703,7 @@ function _report_generator_error!(analyzer::JETAnalyzer, result::InferenceResult
         CC.may_invoke_generator(mi) || return false
         world = CC.get_inference_world(analyzer)
         try
-            @ccall jl_code_for_staged(mi::Any, world::UInt)::Any
+            @ccall jl_code_for_staged(mi::Any, world::UInt, C_NULL::Ptr{Cvoid})::Any
         catch err
             # if user code throws error, wrap and report it
             report = add_new_report!(analyzer, result, GeneratorErrorReport(mi, err))
