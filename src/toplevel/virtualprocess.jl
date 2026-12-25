@@ -2021,6 +2021,7 @@ function process_toplevel!(interp::ConcreteInterpreter, toplevelnode::JS.SyntaxN
             JuliaInterpreter.finish!(interp, frame, true)
             continue
         end
+        resolved = resolve_with_err_handling(interp, src)
         partially_interpret!(interp, concretization, state.context, src)
 
         if bail_out_concretized(concretization.concretized, src)
@@ -2031,7 +2032,7 @@ function process_toplevel!(interp::ConcreteInterpreter, toplevelnode::JS.SyntaxN
         analyzer = ToplevelAbstractAnalyzer(interp, concretization.concretized;
                                             current_toplevel_assignment)
 
-        result = analyze_toplevel!(analyzer, src, state.context)
+        result = analyze_toplevel!(analyzer, resolved, state.context)
 
         append!(state.res.inference_error_reports, get_reports(analyzer, result)) # collect error reports
     end
@@ -3388,9 +3389,10 @@ end
     end
 end
 
+# `src` must have been resolved by `resolve_with_err_handling`.
 function analyze_toplevel!(analyzer::ToplevelAbstractAnalyzer, src::CodeInfo, context_module::Module)
     src = replace_toplevel_statements(src)
-    mi = construct_toplevel_mi(src, context_module)
+    mi = @ccall jl_method_instance_for_thunk(src::Any, context_module::Any)::Ref{Core.MethodInstance}
 
     result = InferenceResult(mi);
     init_result!(analyzer, result)
@@ -3424,16 +3426,43 @@ is_toplevel_statement(@nospecialize stmt) =
     isexpr(stmt, :toplevel) || is_lowered_eval_call(stmt) ||
     (isexpr(stmt, :(=), 2) && is_lowered_eval_call(stmt.args[2]))
 
-function construct_toplevel_mi(src::Core.CodeInfo, context_module::Module)
-    # Resolution evaluates e.g. `ccall` types, which must see the bindings of the latest
-    # world where top-level code runs.
-    @invokelatest resolve_toplevel_symbols!(src, context_module)
-    return @ccall jl_method_instance_for_thunk(src::Any, context_module::Any)::Ref{Core.MethodInstance}
+# Like Julia, resolve the thunk before running any of it: this evaluates e.g. the types of
+# its `ccall`s, and an error there, such as an undefined type, aborts the top-level code.
+# Only the analysis uses the resolved copy: JuliaInterpreter would create the opaque closures
+# of resolved code in the world of the analysis, which can't see the concretized methods.
+function resolve_with_err_handling(interp::ConcreteInterpreter, src::CodeInfo)
+    state = InterpretationState(interp)
+    resolved = copy(src)
+    try
+        # The evaluation must see the bindings of the latest world where top-level code runs
+        @invokelatest resolve_toplevel_symbols!(resolved, state.context)
+    catch err
+        report = missing_concretization_report(interp, err)
+        if report === nothing
+            st = native_user_stacktrace(catch_backtrace())
+            report = ActualErrorWrapped(err, st, state.filename, state.curline)
+        end
+        abort_toplevel_analysis!(state, report)
+    end
+    return resolved
+end
+
+# The global is undefined because JET has not concretized it, unlike when Julia runs the code
+function missing_concretization_report(interp::ConcreteInterpreter, @nospecialize err)
+    err isa UndefVarError && isdefined(err, :scope) || return nothing
+    scope = err.scope
+    scope isa Module || return nothing
+    var = GlobalRef(scope, err.var)
+    partition = Base.lookup_binding_partition(Base.get_world_counter(), var)
+    binding_state = get(get_binding_states(ToplevelAbstractAnalyzer(interp)), partition, nothing)
+    (binding_state === nothing || binding_state.maybeundef) && return nothing
+    state = InterpretationState(interp)
+    return MissingConcretizationErrorReport(
+        binding_state.isconst, var, binding_state.assignment, state.filename, state.curline)
 end
 
 # Perform some post-hoc mutation on lowered code, as expected by some abstract interpretation
 # routines, especially for `:foreigncall` and `:cglobal`.
-# TODO `jl_resolve_globals_in_ir` may throw, and we should redirect the error to `ToplevelErrorReport`
 function resolve_toplevel_symbols!(src::CodeInfo, mod::Module)
     @ccall jl_resolve_definition_effects_in_ir(
         #=jl_array_t *stmts=# src.code::Any,
