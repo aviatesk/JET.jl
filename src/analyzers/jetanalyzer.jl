@@ -1033,7 +1033,7 @@ end
 report_unanalyzed_call!(::JETAnalyzer, ::InferenceState, ::CallMeta, @nospecialize(_atype)) = nothing
 function report_unanalyzed_call!(analyzer::SoundJETAnalyzer,
     sv::InferenceState, call::CallMeta, @nospecialize(atype))
-    if call.info === CC.NoCallInfo()
+    if call.info === CC.NoCallInfo() || isa(call.info, CC.FailedMethodMatch)
         @assert call.rt === Any "unexpected call info"
         report = UnanalyzedCallReport(sv, atype)
         add_new_report!(analyzer, sv.result, report)
