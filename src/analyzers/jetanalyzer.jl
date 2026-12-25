@@ -1111,7 +1111,7 @@ function report_invoke_method_error!(analyzer::SoundBasicAnalyzer, sv::Inference
     lookupsig = @something invoke_lookupsig(argtypes) return nothing
     match, valid_worlds = CC.findsup(lookupsig, CC.method_table(analyzer))
     match === nothing || return nothing
-    @static if hasmethod(CC.update_valid_age!, Tuple{CC.AbsIntState,Any,CC.WorldRange})
+    @static if hasmethod(CC.update_valid_age!, Tuple{CC.AbsIntState,UInt,CC.WorldRange})
         CC.update_valid_age!(sv, CC.get_inference_world(analyzer), valid_worlds)
     else
         CC.update_valid_age!(sv, valid_worlds)
