@@ -1802,6 +1802,70 @@ end
     @test only(res.res.inference_error_reports) isa UncaughtExceptionReport
 end
 
+@testset "`ccall` types that Julia can't resolve" begin
+    # Julia resolves the types of the whole thunk before running any of it
+    let context = gen_virtual_module()
+        res = report_text("""
+            sin("before")
+            begin
+                global xx = 1
+                struct Handle end
+                ccall(:jl_typeof_str, Ptr{Handle}, (Any,), 1)
+            end
+            sin("after")
+            """; context, virtualize=false)
+        report = res.res.toplevel_error_report
+        @test report isa ActualErrorWrapped
+        @test report.err isa UndefVarError && report.err.var === :Handle
+        @test report.line == 2
+        @test !(@invokelatest isdefinedglobal(context, :xx))
+        @test !(@invokelatest isdefinedglobal(context, :Handle))
+        @test only(res.res.inference_error_reports) isa MethodErrorReport
+    end
+
+    @testset "$code" for code in (
+            "ccall(:foo, Ptr{Undefined}, ())",
+            "@cfunction(identity, Ptr{Undefined}, (Ptr{Undefined},))",
+            "Base.Experimental.@opaque () -> ccall(:foo, Ptr{Undefined}, ())")
+        res = report_text(code)
+        report = res.res.toplevel_error_report
+        @test report isa ActualErrorWrapped
+        @test report.err isa UndefVarError && report.err.var === :Undefined
+    end
+
+    let res = report_text("""
+            const Ret = Cint
+            ccall(:jl_ver_major, Ret, ())
+            sin("after")
+            """)
+        @test isnothing(res.res.toplevel_error_report)
+        @test only(res.res.inference_error_reports) isa MethodErrorReport
+    end
+
+    # a global that JET doesn't concretize is defined when Julia runs the code
+    let res = report_text("""
+            Ret = Cint
+            ccall(:jl_ver_major, Ret, ())
+            """)
+        report = res.res.toplevel_error_report
+        @test report isa MissingConcretizationErrorReport
+        @test report.var.name === :Ret
+        @test report.line == 2
+    end
+
+    # concretized code is interpreted as lowered: resolving it would create the opaque
+    # closure in a world that precedes `helper`
+    let context = gen_virtual_module()
+        res = report_text("""
+            helper() = 42
+            oc = Base.Experimental.@opaque () -> helper()
+            val = oc()
+            """; context, virtualize=false, concretization_patterns=[:x_])
+        @test isnothing(res.res.toplevel_error_report)
+        @test (@invokelatest context.val) == 42
+    end
+end
+
 @testset "macro expansion error report" begin
     let res = @analyze_toplevel begin
             macro badmacro(s) throw(s) end
