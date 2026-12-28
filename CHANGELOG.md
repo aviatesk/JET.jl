@@ -72,6 +72,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed false positive `invalid builtin function call` reports on Julia 1.15
+  for an atomic access to a field of a value of unknown type, as in
+  `@atomic x.state`.
+
 ## [0.13.7]
 
 ### Changed

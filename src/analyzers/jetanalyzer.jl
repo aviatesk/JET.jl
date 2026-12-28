@@ -1688,6 +1688,9 @@ end
 # access working with `getproperty` methods that fall back to `getfield`. These methods also
 # match a receiver that is only known to be some type object, as in `T.a` guarded by
 # `T isa Union`, for which the fallback is unreachable, which inference cannot prove.
+# The method for `Type` likewise matches a receiver of an unknown type, as in `@atomic x.a`,
+# and since JuliaLang/julia#66060 its fallback is inferred to throw if no type object has the
+# field.
 function is_type_kind_getproperty_fallback(sv::InferenceState, argtypes::Argtypes)
     def = sv.linfo.def
     def isa Method && def.name === :getproperty && def.module === Base || return false
@@ -1695,7 +1698,7 @@ function is_type_kind_getproperty_fallback(sv::InferenceState, argtypes::Argtype
     obj = argtypes[1]
     obj isa Const && return false
     typ = widenconst(obj)
-    return typ === Core.TypeEq || typ === Core.TypeEgal
+    return typ === Core.TypeEq || typ === Core.TypeEgal || typ === Type
 end
 end
 
