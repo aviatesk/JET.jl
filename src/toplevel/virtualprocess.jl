@@ -1490,7 +1490,12 @@ function setup_package_module!(state::InterpretationState, pkgmod::Module)
     nameof(pkgmod) === Symbol(pkgid.name) || return nothing
     vpkgid = virtual_package_id(pkgid)
     @ccall jl_set_module_uuid(pkgmod::Any, convert(NTuple{2,UInt64}, vpkgid.uuid::Base.UUID)::NTuple{2,UInt64})::Cvoid
-    @ccall jl_set_module_parent(pkgmod::Any, pkgmod::Any)::Cvoid
+    # Don't do this while generating an image, e.g. in a precompile workload that analyzes a
+    # package: Julia takes a module that is its own parent for the package that the image
+    # provides, so it would reject the image, or crash when loading it without
+    # JuliaLang/julia#65564. The cost is that `pathof` returns `nothing` there, and `pkgdir`
+    # and `pkgversion` refer to the package that the image is generated for.
+    generating_output() || @ccall jl_set_module_parent(pkgmod::Any, pkgmod::Any)::Cvoid
     @lock Base.require_lock begin
         origin = get!(Base.PkgOrigin, Base.pkgorigins, vpkgid)
         origin.path = state.filename
