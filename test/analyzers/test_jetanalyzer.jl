@@ -1050,6 +1050,10 @@ ordered_checked_field_read(::Val{order}) where order =
     getfield(SingleField(1), :missing, order, true)
 ordered_field_write(::Val{order}) where order =
     setfield!(SingleField(1), :missing, 2, order)
+unguarded_union_field(::Type{T}) where T = T.a
+kind_specific_field(::Type{T}) where T =
+    T isa Union ? T.a : T isa UnionAll ? T.body : T.name
+guarded_missing_field(x::Type) = x isa DataType ? x.missing : nothing
 guarded_union_field(::Type{T}) where T = T isa Union ? T.a : T
 atomic_field_read(x) = @atomic x.missing
 
@@ -1102,6 +1106,15 @@ atomic_field_read(x) = @atomic x.missing
         end
         # a field access guarded by the kind of an unknown type object
         @test isempty(get_reports_with_test(report_call(guarded_union_field, (Type,))))
+        # the same for a type object of a known kind
+        for kind in (DataType, Union, UnionAll)
+            @test isempty(get_reports_with_test(report_call(kind_specific_field, (kind,))))
+        end
+        for result in (report_call(unguarded_union_field, (DataType,)),
+                       report_call(guarded_missing_field, (typejoin(DataType, Union),)))
+            report = only(get_reports_with_test(result))
+            @test report isa BuiltinErrorReport && report.f === getfield
+        end
         let result = report_call(() -> Type{Int}.a)
             report = only(get_reports_with_test(result))
             @test report isa BuiltinErrorReport && report.f === getfield
