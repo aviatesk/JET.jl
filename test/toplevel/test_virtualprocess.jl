@@ -166,6 +166,40 @@ end
     end
 end
 
+@testset "package analysis in a precompile workload" begin
+    mktempdir() do dir
+        pkgfile = joinpath(dir, "VirtualPkg.jl")
+        write(pkgfile, """
+            module VirtualPkg
+            f(x::Int) = x + 1
+            end
+            """)
+        workload_dir = joinpath(dir, "JETWorkload")
+        mkpath(joinpath(workload_dir, "src"))
+        write(joinpath(workload_dir, "Project.toml"), """
+            name = "JETWorkload"
+            uuid = "0b0d6c0e-5f0e-4f43-9b53-3a1a0c5d7e11"
+            [deps]
+            JET = "$(Base.PkgId(JET).uuid)"
+            """)
+        write(joinpath(workload_dir, "src", "JETWorkload.jl"), """
+            module JETWorkload
+            using JET
+            const PKGID = Base.PkgId(Base.UUID("6b1d2f0e-3c5a-4e8b-9f7d-0a2c4e6b8d13"), "VirtualPkg")
+            report_file($(repr(pkgfile)), PKGID; context=@__MODULE__, toplevel_logger=nothing)
+            end
+            """)
+        depots = join([joinpath(dir, "depot"); DEPOT_PATH], Sys.iswindows() ? ';' : ':')
+        script = "push!(LOAD_PATH, $(repr(dir))); using JETWorkload"
+        # the first process generates the image, which the second one has to reuse
+        for compiled_modules in ("yes", "strict")
+            cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project())
+                --compiled-modules=$compiled_modules -e $script`
+            @test success(pipeline(addenv(cmd, "JULIA_DEPOT_PATH" => depots); stderr))
+        end
+    end
+end
+
 @static if isdefinedglobal(Core, :_eval_import)
 function get_lowered_module_usage(ex::Expr)
     lwr = Meta.lower(@__MODULE__, ex)
