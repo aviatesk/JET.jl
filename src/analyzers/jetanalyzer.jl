@@ -661,6 +661,8 @@ function CC.builtin_tfunction(analyzer::JETAnalyzer,
         if ret === Union{Type, TypeVar}
             ret = Any
         end
+    elseif f === isa && ret === Bool && is_disjoint_kind_check(argtypes)
+        ret = Const(false)
     end
 
     report_builtin_error!(analyzer, sv, f, argtypes, ret)
@@ -673,6 +675,19 @@ function CC.builtin_tfunction(analyzer::JETAnalyzer,
 
     return ret
 end
+
+# Native inference doesn't fold `T isa Union` for `T::DataType`, since it doesn't trust type
+# intersection when the value is of a kind. A value of one concrete kind is never of another,
+# though, so without this, errors are reported in branches that can't be reached, as in
+# `T isa Union ? T.a : T`. The abstract kind `Core.AnyType` includes all the others.
+function is_disjoint_kind_check(argtypes::Argtypes)
+    length(argtypes) == 2 || return false
+    obj, typ = argtypes
+    typ isa Const || return false
+    kind = widenconst(obj)
+    return is_concrete_kind(kind) && is_concrete_kind(typ.val) && kind !== typ.val
+end
+is_concrete_kind(@nospecialize t) = CC.iskindtype(t) && isconcretetype(t)
 
 """
     bail_out_toplevel_call(analyzer::JETAnalyzer, ...)

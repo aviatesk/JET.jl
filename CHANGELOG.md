@@ -77,6 +77,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed false positive `invalid builtin function call` reports on Julia 1.15
   for an atomic access to a field of a value of unknown type, as in
   `@atomic x.state`.
+- Fixed false positive `FieldError` reports for a field access guarded by the
+  kind of a type object, as in `T isa Union ? T.a : T`, when `T` is known to be
+  of another kind, e.g. in a function mapped over a `Vector{DataType}`.
 
 ## [0.13.7]
 
