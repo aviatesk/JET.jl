@@ -1051,6 +1051,7 @@ ordered_checked_field_read(::Val{order}) where order =
 ordered_field_write(::Val{order}) where order =
     setfield!(SingleField(1), :missing, 2, order)
 guarded_union_field(::Type{T}) where T = T isa Union ? T.a : T
+atomic_field_read(x) = @atomic x.missing
 
 @testset "field access diagnostics" begin
     @testset "invalid selectors and receivers" begin
@@ -1102,6 +1103,12 @@ guarded_union_field(::Type{T}) where T = T isa Union ? T.a : T
         # a field access guarded by the kind of an unknown type object
         @test isempty(get_reports_with_test(report_call(guarded_union_field, (Type,))))
         let result = report_call(() -> Type{Int}.a)
+            report = only(get_reports_with_test(result))
+            @test report isa BuiltinErrorReport && report.f === getfield
+        end
+        # a field access on a value of an unknown type, which may also be a type object
+        @test isempty(get_reports_with_test(report_call(atomic_field_read, (Any,))))
+        let result = report_call(() -> @atomic Int.missing)
             report = only(get_reports_with_test(result))
             @test report isa BuiltinErrorReport && report.f === getfield
         end
